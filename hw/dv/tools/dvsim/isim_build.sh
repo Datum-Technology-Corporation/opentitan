@@ -15,6 +15,17 @@
 #     <build_dir>/isim_dpi.so, which the run step loads with +sv_lib=;
 #   * the rest becomes <build_dir>/isim_sv.f, handed to `isim -c`.
 #
+# CHECKPOINTS.  iSim refuses a checkpoint while a loaded DPI library has not
+# said what state it holds (ISIM-CKPT-FOREIGN-NO-CALLBACKS, naming it).  A
+# block with NO DPI C source still gets an isim_dpi.so (so +sv_lib= stays
+# unconditional), and that library holds nothing: it is built from
+# isim_dpi_stateless.c alone, which declares it stateless through the
+# install's isim_ckpt.h.  A block WITH DPI C sources gets exactly its own C:
+# those models hold real state, nothing here declares them stateless, and
+# iSim keeps refusing checkpoints naming the library until the model
+# registers save/restore callbacks of its own (or the user accepts the loss
+# with `isim -checkpoint-allow isim_dpi.so`).
+#
 # `-ccflag <flag>` among the arguments goes to that C compile (include
 # directories, libraries a block's C model needs), never to isim.
 #
@@ -65,8 +76,18 @@ if [ ${#c_srcs[@]} -gt 0 ]; then
   echo "isim_build.sh: compiling ${#c_srcs[@]} DPI C source(s) into $build_dir/isim_dpi.so"
   "$cc" -shared -fPIC -O2 "${c_incs[@]}" -o "$build_dir/isim_dpi.so" "${c_srcs[@]}" ${cc_extra[@]+"${cc_extra[@]}"}
 else
-  # An empty library keeps the run step's +sv_lib= unconditional.
-  "${CC:-cc}" -shared -fPIC -o "$build_dir/isim_dpi.so" -x c /dev/null
+  # No DPI C: a library that keeps the run step's +sv_lib= unconditional and
+  # holds nothing -- so it says so (isim_dpi_stateless.c), against the
+  # isim_ckpt.h of the install on PATH.  An install older than that header
+  # gets the bare empty library: iSim then refuses checkpoints naming it.
+  stateless_c="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/isim_dpi_stateless.c"
+  if [ -f "$isim_inc/isim_ckpt.h" ]; then
+    echo "isim_build.sh: no DPI C source; $build_dir/isim_dpi.so declares itself stateless (isim_ckpt.h)"
+    "${CC:-cc}" -shared -fPIC -O2 "-I$isim_inc" -o "$build_dir/isim_dpi.so" "$stateless_c"
+  else
+    echo "isim_build.sh: no DPI C source, and $isim_inc has no isim_ckpt.h: $build_dir/isim_dpi.so is empty and iSim will refuse checkpoints naming it"
+    "${CC:-cc}" -shared -fPIC -o "$build_dir/isim_dpi.so" -x c /dev/null
+  fi
 fi
 
 exec isim "${args[@]}" -f "$sv_f"
